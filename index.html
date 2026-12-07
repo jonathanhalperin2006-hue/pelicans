@@ -56,7 +56,16 @@ input[type=text]:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 
 button:focus-visible,a:focus-visible,.item:has(:focus-visible){outline:3px solid var(--accent);outline-offset:2px}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style></head><body><main id="app"></main>
-<script>
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
+import { getFirestore, doc, onSnapshot, runTransaction } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
+import { firebaseConfig } from "./firebase-config.js";
+const db=getFirestore(initializeApp(firebaseConfig));
+const refFor=id=>doc(db,"checklists",id);
+const ready=new Set();
+const revisions=new Map();
+let draftRevision=0,saving=false;
+
 const initial=[
 {id:"communications",title:"פליקן תקשוב",items:["4 בומבות","12 ליתיום","שני שדלנים","מטען קיר למשואה","4 סוללות אדום"]},
 {id:"station",title:"פליקן עמדה",items:["מסך","2 מפות שחורות","3 מפצלי חשמל","תוף מאריך קטן","מיני גנרטור","פאוץ׳׳ פרופלורים ספייר","2 מטעני DJI לשלטים של הרחפנים","2 מפצלי HDMI","6 ראשי מטען","שקיות זבל"]},
@@ -64,18 +73,43 @@ const initial=[
 {id:"antenna",title:"פליקן אנטנה",items:["ראש אנטנת מארס","2 כבלים (זוג אחד)","מתאם ירוק לפלייקארט","4 מתאמים כסופים לאנטנה","2 מברגים לאנטנה (להברגה לשלטים)","2 מתאמים קטנים לאנטנה","כבלים ספייר בשקית שקופה"]},
 {id:"radios",title:"פליקן קשרים",items:["2 קשרים","2 מע״ד","2 מוגברים","2 אנטנות מתאימות למוגרים","2 BNC"]}
 ];
-const key="pelican-checklists-v1";let data=structuredClone(initial),checked={},draft=null;
-try{const saved=JSON.parse(localStorage.getItem(key));if(Array.isArray(saved)&&saved.length===5)data=saved}catch{}
+let data=structuredClone(initial),checked={},draft=null;
 const app=document.getElementById("app");
 const el=(tag,txt,cls)=>{let e=document.createElement(tag);if(txt!==undefined)e.textContent=txt;if(cls)e.className=cls;return e};
 function btn(txt,fn,cls){let b=el("button",txt,cls);b.onclick=fn;return b}
-function save(){try{localStorage.setItem(key,JSON.stringify(data));return true}catch{return false}}
+async function saveDraft(){
+ if(saving||!draft)return;
+ if(!draft.title.trim()){alert("יש להזין שם רשימה");return;}
+ const next={title:draft.title.trim(),items:draft.items.map(x=>x.trim()).filter(Boolean)};
+ if(next.title.length>120||next.items.length>30||next.items.some(x=>x.length>300)){alert("הרשימה ארוכה מדי");return;}
+ if(!confirm("השינויים יחולו על כל המשתמשים. לשמור?"))return;
+ const id=draft.id,expected=draftRevision;saving=true;render();
+ try{
+ await runTransaction(db,async tx=>{const ref=refFor(id),snap=await tx.get(ref);const rev=snap.exists()?snap.data().revision:0;if(rev!==expected)throw new Error("conflict");tx.set(ref,{...next,revision:rev+1});});
+ if(draft?.id===id)draft=null;checked[id]=[];
+ }catch(e){alert(e.message==="conflict"?"הרשימה השתנתה במכשיר אחר. יש לבטל ולערוך מחדש.":"השמירה נכשלה. יש לבדוק את החיבור ולנסות שוב.");}
+ finally{saving=false;render();}
+}
+function valid(v){return v&&typeof v.title==="string"&&Array.isArray(v.items)&&v.items.length<=30&&v.items.every(x=>typeof x==="string")&&Number.isInteger(v.revision);}
+
 function current(){return data.find(x=>x.id===location.hash.slice(1))}
 function chevron(){const s=document.createElementNS("http://www.w3.org/2000/svg","svg");s.setAttribute("viewBox","0 0 24 24");const p=document.createElementNS("http://www.w3.org/2000/svg","path");p.setAttribute("d","M15 6l-6 6 6 6");s.append(p);return s}
 function render(){app.replaceChildren();let list=current();if(!list){draft=null;app.append(el("div","רשימות ציוד לפי פליקנים","muted"),el("h1","רשימות ציוד"));let card=el("div",undefined,"card");for(let l of data){let a=el("a",undefined,"nav");a.href="#"+l.id;let c=el("span",undefined,"count");c.append(l.items.length+" פריטים",chevron());a.append(el("strong",l.title),c);card.append(a)}app.append(card);return}
-let top=el("div",undefined,"top"),back=el("a",undefined,"back");back.href="#";back.append("כל הרשימות");top.append(back);if(!draft)top.append(btn("עריכה",()=>{draft=structuredClone(list);render()},"ghost"));app.append(top,el("h1",draft?"עריכת רשימה":list.title));
-if(draft){let title=el("input");title.type="text";title.value=draft.title;title.setAttribute("aria-label","שם הרשימה");title.oninput=()=>draft.title=title.value;app.append(title);let card=el("div",undefined,"card");draft.items.forEach((item,i)=>{let r=el("div",undefined,"editrow"),input=el("input");input.type="text";input.value=item;input.setAttribute("aria-label","פריט "+(i+1));input.oninput=()=>draft.items[i]=input.value;r.append(input,btn("↑",()=>move(i,-1)),btn("↓",()=>move(i,1)),btn("מחיקה",()=>{draft.items.splice(i,1);render()},"ghost"));card.append(r)});app.append(card,btn("+ הוספת פריט",()=>{draft.items.push("");render();app.querySelectorAll(".editrow input")[draft.items.length-1].focus()}));let actions=el("div",undefined,"actions");actions.append(btn("שמירה",()=>{if(!draft.title.trim()){alert("יש להזין שם רשימה");return}draft.title=draft.title.trim();draft.items=draft.items.map(x=>x.trim()).filter(Boolean);data=data.map(x=>x.id===draft.id?draft:x);checked[list.id]=[];draft=null;let ok=save();render();if(!ok)alert("השינויים נשמרו להפעלה הנוכחית בלבד")}, "primary"),btn("ביטול",()=>{draft=null;render()}));app.append(actions,el("p","השינויים נשמרים בדפדפן הזה בלבד.","note"));return}
-let selected=checked[list.id]??=[];let progress=el("div",undefined,"progress"),bar=el("div",undefined,"bar"),fill=el("div",undefined,"fill");bar.append(fill);function update(){let n=list.items.filter((_,i)=>selected[i]).length,done=n===list.items.length&&n>0;progress.textContent=done?"✓ הרשימה הושלמה":n+" מתוך "+list.items.length+" פריטים";progress.classList.toggle("done",done);fill.style.width=(list.items.length?n/list.items.length*100:0)+"%"}update();let card=el("div",undefined,"card");list.items.forEach((item,i)=>{let r=el("label",undefined,"item"),c=el("input");c.type="checkbox";c.checked=!!selected[i];c.onchange=()=>{selected[i]=c.checked;update()};r.append(c,el("span",item));card.append(r)});app.append(progress,bar,card,btn("איפוס סימונים",()=>{checked[list.id]=[];render()},"ghost reset"));}
+let top=el("div",undefined,"top"),back=el("a",undefined,"back");back.href="#";back.append("כל הרשימות");top.append(back);if(!draft&&ready.has(list.id))top.append(btn("עריכה",()=>{draft=structuredClone(list);draftRevision=revisions.get(list.id)??0;render()},"ghost"));app.append(top,el("h1",draft?"עריכת רשימה":list.title));
+if(draft){let title=el("input");title.type="text";title.value=draft.title;title.setAttribute("aria-label","שם הרשימה");title.oninput=()=>draft.title=title.value;app.append(title);let card=el("div",undefined,"card");draft.items.forEach((item,i)=>{let r=el("div",undefined,"editrow"),input=el("input");input.type="text";input.value=item;input.setAttribute("aria-label","פריט "+(i+1));input.oninput=()=>draft.items[i]=input.value;r.append(input,btn("↑",()=>move(i,-1)),btn("↓",()=>move(i,1)),btn("מחיקה",()=>{draft.items.splice(i,1);render()},"ghost"));card.append(r)});app.append(card,btn("+ הוספת פריט",()=>{draft.items.push("");render();app.querySelectorAll(".editrow input")[draft.items.length-1].focus()}));let actions=el("div",undefined,"actions");let saveButton=btn(saving?"שומר...":"שמירה",saveDraft,"primary");saveButton.disabled=saving;actions.append(saveButton,btn("ביטול",()=>{if(!saving){draft=null;render()}}));app.append(actions,el("p","השינויים נשמרים לכל המשתמשים.","note"));return}
+let selected=checked[list.id]??=[];let progress=el("div",undefined,"progress"),bar=el("div",undefined,"bar"),fill=el("div",undefined,"fill");bar.append(fill);function update(){let n=list.items.filter((_,i)=>selected[i]).length,done=n===list.items.length&&n>0;progress.textContent=done?"✓ הרשימה הושלמה":n+" מתוך "+list.items.length+" פריטים";progress.classList.toggle("done",done);fill.style.width=(list.items.length?n/list.items.length*100:0)+"%"}update();let card=el("div",undefined,"card");list.items.forEach((item,i)=>{let r=el("label",undefined,"item"),c=el("input");c.type="checkbox";c.checked=!!selected[i];c.onchange=()=>{selected[i]=c.checked;update()};r.append(c,el("span",item));card.append(r)});app.append(progress,bar,card,btn("איפוס סימונים",()=>{checked[list.id]=[];render()},"ghost reset"));if(!ready.has(list.id))app.append(el("p","הרשימה המקומית מוצגת עד לחיבור למסד הנתונים.","note"));}
 function move(i,d){let j=i+d;if(j>=0&&j<draft.items.length){[draft.items[i],draft.items[j]]=[draft.items[j],draft.items[i]];render()}}
-window.addEventListener("hashchange",()=>{draft=null;render()});render();
+window.addEventListener("hashchange",()=>{draft=null;checked={};render()});
+window.addEventListener("pageshow",e=>{if(e.persisted){checked={};draft=null;render()}});
+render();
+for(const base of initial){onSnapshot(refFor(base.id),{includeMetadataChanges:true},snap=>{
+ if(snap.metadata.fromCache&&!ready.has(base.id))return;
+ const v=snap.exists()?snap.data():{title:base.title,items:base.items,revision:0};
+ if(!valid(v)){ready.delete(base.id);if(!draft)render();return;}
+ const previous=data.find(x=>x.id===base.id);
+ if(JSON.stringify(previous.items)!==JSON.stringify(v.items))checked[base.id]=[];
+ data=data.map(x=>x.id===base.id?{id:base.id,title:v.title,items:v.items}:x);
+ revisions.set(base.id,v.revision);ready.add(base.id);if(!draft)render();
+},()=>{ready.delete(base.id);if(!draft)render()});}
+
 </script></body></html>
