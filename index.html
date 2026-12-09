@@ -58,13 +58,13 @@ button:focus-visible,a:focus-visible,.item:has(:focus-visible){outline:3px solid
 </style></head><body><main id="app"></main>
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
-import { getFirestore, doc, onSnapshot, runTransaction } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
+import { getFirestore, doc, onSnapshot, runTransaction, getDocFromServer } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
 const db=getFirestore(initializeApp(firebaseConfig));
 const refFor=id=>doc(db,"checklists",id);
 const ready=new Set();
 const revisions=new Map();
-let draftRevision=0,saving=false;
+let draftRevision=0,saving=false,opening=false;
 
 const initial=[
 {id:"communications",title:"פליקן תקשוב",items:["4 בומבות","12 ליתיום","שני שדלנים","מטען קיר למשואה","4 סוללות אדום"]},
@@ -87,15 +87,40 @@ async function saveDraft(){
  try{
  await runTransaction(db,async tx=>{const ref=refFor(id),snap=await tx.get(ref);const rev=snap.exists()?snap.data().revision:0;if(rev!==expected)throw new Error("conflict");tx.set(ref,{...next,revision:rev+1});});
  if(draft?.id===id)draft=null;checked[id]=[];
- }catch(e){alert(e.message==="conflict"?"הרשימה השתנתה במכשיר אחר. יש לבטל ולערוך מחדש.":"השמירה נכשלה. יש לבדוק את החיבור ולנסות שוב.");}
+ }catch(e){
+ if(e.message==="conflict"){
+  try{
+   const latest=await getDocFromServer(refFor(id));
+   const base=initial.find(x=>x.id===id);
+   const v=latest.exists()?latest.data():{title:base.title,items:base.items,revision:0};
+   if(!valid(v))throw new Error("invalid data");
+   if(draft?.id===id&&confirm("הרשימה השתנתה מאז פתיחת העריכה. לטעון את הגרסה העדכנית? השינויים שטרם נשמרו יימחקו.")){
+    draft={id,title:v.title,items:[...v.items]};draftRevision=v.revision;
+   }
+  }catch(err){alert("לא ניתן לטעון את הגרסה העדכנית. יש לנסות שוב.");}
+ }else alert("השמירה נכשלה. יש לבדוק את החיבור ולנסות שוב.");
+ }
  finally{saving=false;render();}
 }
 function valid(v){return v&&typeof v.title==="string"&&Array.isArray(v.items)&&v.items.length<=30&&v.items.every(x=>typeof x==="string")&&Number.isInteger(v.revision);}
 
+async function openEditor(id){
+ if(opening||saving)return;
+ opening=true;
+ try{
+  const snap=await getDocFromServer(refFor(id));
+  const base=initial.find(x=>x.id===id);
+  const v=snap.exists()?snap.data():{title:base.title,items:base.items,revision:0};
+  if(!valid(v))throw new Error("invalid data");
+  if(current()?.id!==id)return;
+  draft={id,title:v.title,items:[...v.items]};draftRevision=v.revision;render();
+ }catch(e){alert("לא ניתן לטעון את הגרסה העדכנית. יש לבדוק את החיבור ולנסות שוב.");}
+ finally{opening=false;}
+}
 function current(){return data.find(x=>x.id===location.hash.slice(1))}
 function chevron(){const s=document.createElementNS("http://www.w3.org/2000/svg","svg");s.setAttribute("viewBox","0 0 24 24");const p=document.createElementNS("http://www.w3.org/2000/svg","path");p.setAttribute("d","M15 6l-6 6 6 6");s.append(p);return s}
 function render(){app.replaceChildren();let list=current();if(!list){draft=null;app.append(el("div","רשימות ציוד לפי פליקנים","muted"),el("h1","רשימות ציוד"));let card=el("div",undefined,"card");for(let l of data){let a=el("a",undefined,"nav");a.href="#"+l.id;let c=el("span",undefined,"count");c.append(l.items.length+" פריטים",chevron());a.append(el("strong",l.title),c);card.append(a)}app.append(card);return}
-let top=el("div",undefined,"top"),back=el("a",undefined,"back");back.href="#";back.append("כל הרשימות");top.append(back);if(!draft&&ready.has(list.id))top.append(btn("עריכה",()=>{draft=structuredClone(list);draftRevision=revisions.get(list.id)??0;render()},"ghost"));app.append(top,el("h1",draft?"עריכת רשימה":list.title));
+let top=el("div",undefined,"top"),back=el("a",undefined,"back");back.href="#";back.append("כל הרשימות");top.append(back);if(!draft&&ready.has(list.id))top.append(btn("עריכה",()=>openEditor(list.id),"ghost"));app.append(top,el("h1",draft?"עריכת רשימה":list.title));
 if(draft){let title=el("input");title.type="text";title.value=draft.title;title.setAttribute("aria-label","שם הרשימה");title.oninput=()=>draft.title=title.value;app.append(title);let card=el("div",undefined,"card");draft.items.forEach((item,i)=>{let r=el("div",undefined,"editrow"),input=el("input");input.type="text";input.value=item;input.setAttribute("aria-label","פריט "+(i+1));input.oninput=()=>draft.items[i]=input.value;r.append(input,btn("↑",()=>move(i,-1)),btn("↓",()=>move(i,1)),btn("מחיקה",()=>{draft.items.splice(i,1);render()},"ghost"));card.append(r)});app.append(card,btn("+ הוספת פריט",()=>{draft.items.push("");render();app.querySelectorAll(".editrow input")[draft.items.length-1].focus()}));let actions=el("div",undefined,"actions");let saveButton=btn(saving?"שומר...":"שמירה",saveDraft,"primary");saveButton.disabled=saving;actions.append(saveButton,btn("ביטול",()=>{if(!saving){draft=null;render()}}));app.append(actions,el("p","השינויים נשמרים לכל המשתמשים.","note"));return}
 let selected=checked[list.id]??=[];let progress=el("div",undefined,"progress"),bar=el("div",undefined,"bar"),fill=el("div",undefined,"fill");bar.append(fill);function update(){let n=list.items.filter((_,i)=>selected[i]).length,done=n===list.items.length&&n>0;progress.textContent=done?"✓ הרשימה הושלמה":n+" מתוך "+list.items.length+" פריטים";progress.classList.toggle("done",done);fill.style.width=(list.items.length?n/list.items.length*100:0)+"%"}update();let card=el("div",undefined,"card");list.items.forEach((item,i)=>{let r=el("label",undefined,"item"),c=el("input");c.type="checkbox";c.checked=!!selected[i];c.onchange=()=>{selected[i]=c.checked;update()};r.append(c,el("span",item));card.append(r)});app.append(progress,bar,card,btn("איפוס סימונים",()=>{checked[list.id]=[];render()},"ghost reset"));if(!ready.has(list.id))app.append(el("p","הרשימה המקומית מוצגת עד לחיבור למסד הנתונים.","note"));}
 function move(i,d){let j=i+d;if(j>=0&&j<draft.items.length){[draft.items[i],draft.items[j]]=[draft.items[j],draft.items[i]];render()}}
@@ -103,7 +128,7 @@ window.addEventListener("hashchange",()=>{draft=null;checked={};render()});
 window.addEventListener("pageshow",e=>{if(e.persisted){checked={};draft=null;render()}});
 render();
 for(const base of initial){onSnapshot(refFor(base.id),{includeMetadataChanges:true},snap=>{
- if(snap.metadata.fromCache&&!ready.has(base.id))return;
+ if(snap.metadata.fromCache||snap.metadata.hasPendingWrites)return;
  const v=snap.exists()?snap.data():{title:base.title,items:base.items,revision:0};
  if(!valid(v)){ready.delete(base.id);if(!draft)render();return;}
  const previous=data.find(x=>x.id===base.id);
